@@ -4,7 +4,7 @@ WORKDIR /app
 
 RUN pip install --no-cache-dir "streamlit>=1.50" pandas requests
 
-COPY weather_dashboard.py .
+COPY *.py .
 
 EXPOSE 8501
 

@@ -206,31 +206,12 @@ services:
     restart: unless-stopped
 
   # Weather streaming
-  weather-streaming:
-    build:
-      dockerfile: ./streaming/kafka/Dockerfile
-
-    container_name: weather-streaming
-    command: python -m streaming.kafka.weather_streaming
-    restart: unless-stopped
-    env_file:
-      - .env
-    depends_on:
-      kafka1:
-        condition: service_healthy
-      kafka2:
-        condition: service_healthy
-
-    networks:
-      - aviation
-
-  # flight streaming service
-#  flights_streaming:
+#  weather-streaming:
 #    build:
 #      dockerfile: ./streaming/kafka/Dockerfile
 #
-#    container_name: flights-streaming
-#    command: python -m streaming.kafka.flights_streaming
+#    container_name: weather-streaming
+#    command: python -m streaming.kafka.weather_streaming
 #    restart: unless-stopped
 #    env_file:
 #      - .env
@@ -242,6 +223,25 @@ services:
 #
 #    networks:
 #      - aviation
+
+  # flight streaming service
+  flights_streaming:
+    build:
+      dockerfile: ./streaming/kafka/Dockerfile
+
+    container_name: flights-streaming
+    command: python -m streaming.kafka.flights_streaming
+    restart: unless-stopped
+    env_file:
+      - .env
+    depends_on:
+      kafka1:
+        condition: service_healthy
+      kafka2:
+        condition: service_healthy
+
+    networks:
+      - aviation
 
   
   # KAFKA SCHEMA REGISTRY
@@ -269,25 +269,25 @@ services:
   
   # KAFDROP - KAFKA WEB UI
   
-#  kafdrop:
-#    image: obsidiandynamics/kafdrop:latest
-#    container_name: aviation-kafdrop
-#    ports:
-#      - "127.0.0.1:9001:9000"
-#    environment:
-#      KAFKA_BROKERCONNECT: "kafka1:29092,kafka2:29092"
-#      SCHEMAREGISTRY_CONNECT: "http://schema-registry:8081"
-#      JVM_OPTS: "-Xms128M -Xmx512M"
-#    depends_on:
-#      kafka1:
-#        condition: service_healthy
-#      kafka2:
-#        condition: service_healthy
-#      schema-registry:
-#        condition: service_started
-#    networks:
-#      - aviation
-#    restart: unless-stopped
+  kafdrop:
+    image: obsidiandynamics/kafdrop:latest
+    container_name: aviation-kafdrop
+    ports:
+      - "127.0.0.1:9001:9000"
+    environment:
+      KAFKA_BROKERCONNECT: "kafka1:29092,kafka2:29092"
+      SCHEMAREGISTRY_CONNECT: "http://schema-registry:8081"
+      JVM_OPTS: "-Xms128M -Xmx512M"
+    depends_on:
+      kafka1:
+        condition: service_healthy
+      kafka2:
+        condition: service_healthy
+      schema-registry:
+        condition: service_started
+    networks:
+      - aviation
+    restart: unless-stopped
 
   
   # SPARK MASTER
@@ -373,63 +373,18 @@ services:
 
   #Weather validation
 
-  weather_validation_job:
-    build:
-      context: ./streaming/spark
-      dockerfile: Dockerfile
-
-    container_name: weather_validation_job
-
-    environment:
-      AWS_ACCESS_KEY: ${AWS_ACCESS_KEY}
-      AWS_SECRET_KEY: ${AWS_SECRET_KEY}
-      S3_BUCKET: ${S3_BUCKET}
-      S3_INVALID_PREFIX: ${S3_INVALID_PREFIX}
-
-    entrypoint: [ "/bin/bash", "-c" ]
-    command:
-      - |
-        sleep 15
-        exec /opt/spark/bin/spark-submit \
-          --master spark://spark-master:7077 \
-          --deploy-mode client \
-          --executor-cores 1 \
-          --executor-memory 1500m \
-          --conf spark.executor.memoryOverhead=512m \
-          --conf spark.sql.shuffle.partitions=2 \
-          --conf spark.default.parallelism=2 \
-          --conf spark.network.timeout=600s \
-          --conf spark.cores.max=2 \
-          --conf spark.driver.extraClassPath=/opt/spark/jars/* \
-          --conf spark.executor.extraClassPath=/opt/spark/jars/* \
-          /spark/validate_weather_job.py
-
-    depends_on:
-      spark-master:
-        condition: service_started
-      spark-worker1:
-        condition: service_started
-      spark-worker2:
-        condition: service_started
-
-    networks:
-      - aviation
-
-    restart: unless-stopped
-
-  #Flight validation job
-#  flights_validation_job:
+#  weather_validation_job:
 #    build:
 #      context: ./streaming/spark
 #      dockerfile: Dockerfile
 #
-#    container_name: flights_validation_job
+#    container_name: weather_validation_job
 #
 #    environment:
 #      AWS_ACCESS_KEY: ${AWS_ACCESS_KEY}
 #      AWS_SECRET_KEY: ${AWS_SECRET_KEY}
-#      AIRPORT_INVALID_DATA: ${AIRPORT_INVALID_DATA}
-#      AIRPORT_INVALID_PREFIX: ${AIRPORT_INVALID_PREFIX}
+#      S3_BUCKET: ${S3_BUCKET}
+#      S3_INVALID_PREFIX: ${S3_INVALID_PREFIX}
 #
 #    entrypoint: [ "/bin/bash", "-c" ]
 #    command:
@@ -447,7 +402,7 @@ services:
 #          --conf spark.cores.max=2 \
 #          --conf spark.driver.extraClassPath=/opt/spark/jars/* \
 #          --conf spark.executor.extraClassPath=/opt/spark/jars/* \
-#          /spark/validate_flights_job.py
+#          /spark/validate_weather_job.py
 #
 #    depends_on:
 #      spark-master:
@@ -462,20 +417,20 @@ services:
 #
 #    restart: unless-stopped
 
-  weather_clickhouse_loader:
+  #Flight validation job
+  flights_validation_job:
     build:
       context: ./streaming/spark
       dockerfile: Dockerfile
-    container_name: weather_clickhouse_loader
+
+    container_name: flights_validation_job
+
     environment:
-      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS}
-      INPUT_TOPIC: airport-validated
-      CLICKHOUSE_HOST: clickhouse
-      CLICKHOUSE_USER: ${CLICKHOUSE_USER}
-      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}
-      CLICKHOUSE_DATABASE: ${CLICKHOUSE_DATABASE}
-      REDIS_HOST: redis
-      REDIS_PORT: "6379"
+      AWS_ACCESS_KEY: ${AWS_ACCESS_KEY}
+      AWS_SECRET_KEY: ${AWS_SECRET_KEY}
+      AIRPORT_INVALID_DATA: ${AIRPORT_INVALID_DATA}
+      AIRPORT_INVALID_PREFIX: ${AIRPORT_INVALID_PREFIX}
+
     entrypoint: [ "/bin/bash", "-c" ]
     command:
       - |
@@ -485,25 +440,33 @@ services:
           --deploy-mode client \
           --executor-cores 1 \
           --executor-memory 1500m \
+          --conf spark.executor.memoryOverhead=512m \
+          --conf spark.sql.shuffle.partitions=2 \
+          --conf spark.default.parallelism=2 \
+          --conf spark.network.timeout=600s \
           --conf spark.cores.max=2 \
           --conf spark.driver.extraClassPath=/opt/spark/jars/* \
           --conf spark.executor.extraClassPath=/opt/spark/jars/* \
-          --jars /opt/spark/extra-jars/clickhouse-spark-runtime-3.4_2.12-0.10.0.jar,/opt/spark/extra-jars/clickhouse-jdbc-0.9.5-all.jar \
-          /spark/load_weather_to_clickhouse.py
+          /spark/validate_flights_job.py
+
     depends_on:
       spark-master:
         condition: service_started
-      clickhouse:
+      spark-worker1:
         condition: service_started
+      spark-worker2:
+        condition: service_started
+
     networks:
       - aviation
+
     restart: unless-stopped
 
-#  flights_clickhouse_loader:
+#  weather_clickhouse_loader:
 #    build:
 #      context: ./streaming/spark
 #      dockerfile: Dockerfile
-#    container_name: flights_clickhouse_loader
+#    container_name: weather_clickhouse_loader
 #    environment:
 #      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS}
 #      INPUT_TOPIC: airport-validated
@@ -535,6 +498,43 @@ services:
 #    networks:
 #      - aviation
 #    restart: unless-stopped
+
+  flights_clickhouse_loader:
+    build:
+      context: ./streaming/spark
+      dockerfile: Dockerfile
+    container_name: flights_clickhouse_loader
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS}
+      INPUT_TOPIC: airport-validated
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}
+      CLICKHOUSE_DATABASE: ${CLICKHOUSE_DATABASE}
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+    entrypoint: [ "/bin/bash", "-c" ]
+    command:
+      - |
+        sleep 15
+        exec /opt/spark/bin/spark-submit \
+          --master spark://spark-master:7077 \
+          --deploy-mode client \
+          --executor-cores 1 \
+          --executor-memory 1500m \
+          --conf spark.cores.max=2 \
+          --conf spark.driver.extraClassPath=/opt/spark/jars/* \
+          --conf spark.executor.extraClassPath=/opt/spark/jars/* \
+          --jars /opt/spark/extra-jars/clickhouse-spark-runtime-3.4_2.12-0.10.0.jar,/opt/spark/extra-jars/clickhouse-jdbc-0.9.5-all.jar \
+          /spark/load_weather_to_clickhouse.py
+    depends_on:
+      spark-master:
+        condition: service_started
+      clickhouse:
+        condition: service_started
+    networks:
+      - aviation
+    restart: unless-stopped
   # CLICKHOUSE - ANALYTICAL DATABASE
   
   clickhouse:
@@ -580,18 +580,40 @@ services:
 
     restart: unless-stopped
 
-  weather-api:
+#  weather-api:
+#    build:
+#      context: ./fast_api
+#      dockerfile: Dockerfile
+#    container_name: weather-api
+#    env_file:
+#      - .env
+#    environment:
+#      REDIS_HOST: redis
+#      REDIS_PORT: "6379"
+#    ports:
+#      - "8000:8000"
+#    healthcheck:
+#      test: [ "CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')" ]
+#      interval: 10s
+#      timeout: 5s
+#      retries: 5
+#    restart: unless-stopped
+#    networks:
+#      - aviation
+
+  flights-api:
     build:
       context: ./fast_api
       dockerfile: Dockerfile
-    container_name: weather-api
+    container_name: flights-api
+    command: uvicorn flights_api:app --host 0.0.0.0 --port 8000
     env_file:
       - .env
     environment:
       REDIS_HOST: redis
       REDIS_PORT: "6379"
     ports:
-      - "8000:8000"
+      - "8001:8000"
     healthcheck:
       test: [ "CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')" ]
       interval: 10s
@@ -601,22 +623,38 @@ services:
     networks:
       - aviation
 
-  weather-dashboard:
+#  weather-dashboard:
+#    build:
+#      context: ./dashboard
+#      dockerfile: Dockerfile
+#    container_name: weather-dashboard
+#    depends_on:
+#      weather-api:
+#        condition: service_healthy
+#    environment:
+#      WEATHER_API_URL: http://weather-api:8000
+#    ports:
+#      - "8501:8501"
+#    restart: unless-stopped
+#    networks:
+#      - aviation
+
+  flights-dashboard:
     build:
       context: ./dashboard
       dockerfile: Dockerfile
-    container_name: weather-dashboard
+    container_name: flights-dashboard
+    command: streamlit run flights_dashboard.py --server.port=8501 --server.address=0.0.0.0
     depends_on:
-      weather-api:
+      flights-api:
         condition: service_healthy
     environment:
-      WEATHER_API_URL: http://weather-api:8000
+      FLIGHTS_API_URL: http://flights-api:8000
     ports:
-      - "8501:8501"
+      - "8502:8501"
     restart: unless-stopped
     networks:
       - aviation
-
 
 # PERSISTENT VOLUMES
 

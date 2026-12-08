@@ -4,6 +4,7 @@ import logging
 
 from dotenv import load_dotenv
 
+from pyspark.sql.window import Window
 from pyspark.sql import SparkSession, DataFrame
 from pyspark.sql.functions import (
     col,
@@ -13,6 +14,7 @@ from pyspark.sql.functions import (
     current_timestamp,
     to_timestamp,
     to_date,
+    row_number
 )
 from pyspark.sql.types import (
     StructType,
@@ -214,77 +216,86 @@ def build_redis_df(df: DataFrame) -> DataFrame:
     )
 
 
-def write_partition_to_redis(rows) -> None:
+def write_partition_to_redis(rows, redis_cfg:dict) -> None:
     """Runs on executors: upsert each flight as a hash and index it."""
-    client = _redis_client()
+    import redis
+
+    client = redis.Redis(**redis_cfg,decode_responses=True)
     pipe = client.pipeline(transaction=False)
     count = 0
 
-    for row in rows:
-        data = row.asDict()
-        key = data.pop("redis_key")
-        score = data.pop("score")
-        mapping = {k: v for k, v in data.items() if v is not None}
+    try:
+        for row in rows:
+            data = row.asDict()
+            key = data.pop("redis_key")
+            score = data.pop("score")
+            mapping = {k: v for k, v in data.items() if v is not None}
 
-        pipe.hset(key, mapping=mapping)
-        pipe.expire(key, REDIS_TTL_SECONDS)
-        pipe.zadd(REDIS_INDEX_KEY, {key: score})
-        count += 1
+            pipe.hset(key, mapping=mapping)
+            pipe.expire(key, REDIS_TTL_SECONDS)
+            pipe.zadd(REDIS_INDEX_KEY, {key: score})
+            count += 1
 
-    if count:
-        pipe.execute()
+            if count % 500 == 0:
+                pipe.execute()
+
+        if count % 500 != 0:
+            pipe.execute()
+    finally:
+        client.close()
 
 
 def write_to_redis(df: DataFrame, batch_id: int) -> None:
-    build_redis_df(df).foreachPartition(write_partition_to_redis)
+
+    redis_cfg = {
+        "host": REDIS_HOST,
+        "port": REDIS_PORT,
+        "password": REDIS_PASSWORD,
+        "db": REDIS_DB
+    }
+    build_redis_df(df).foreachPartition(
+        lambda rows: write_partition_to_redis(rows, redis_cfg))
 
     client = _redis_client()
     # Drop index entries for flights older than the TTL window.
-    client.zremrangebyscore(
-        REDIS_INDEX_KEY, "-inf", time.time() - REDIS_TTL_SECONDS
-    )
-    # Tell the dashboard backend there is fresh data.
-    client.publish(REDIS_CHANNEL, str(batch_id))
+    try:
+        client.zremrangebyscore(
+            REDIS_INDEX_KEY, "-inf", time.time() - REDIS_TTL_SECONDS
+        )
+        # Tell the dashboard backend there is fresh data.
+        client.publish(REDIS_CHANNEL, str(batch_id))
+    finally:
+        client.close()
 
 
 # write each micro-batch to clickhouse and redis
 def write_batch(batch_df: DataFrame, batch_id: int) -> None:
-    batch_df.persist()
+    if batch_df.isEmpty():
+        logger.info("Batch %s is empty", batch_id)
+        return
 
+    good_df = batch_df.filter(
+        col("flight_date").isNotNull()
+        & col("flight_iata").isNotNull()
+        & col("dep_scheduled").isNotNull()
+    )
+
+    #keep the latest Kafka offset per flight within the micro batch
+    latest_window= Window.partitionBy("flight_date","flight_iata","dep_scheduled").orderBy(col("kafka_offset").desc())
+
+    deduped_df= (
+        good_df.withColumn("_rn", row_number().over(latest_window))
+        .filter(col("_rn") == 1)
+        .drop("_rn")
+        .persist()
+    )
     try:
-        if batch_df.isEmpty():
-            logger.info("Batch %s is empty", batch_id)
+        deduped_count= deduped_df.count()
+        if deduped_count == 0:
+            logger.warning("Batch %s: all rows dropped due to null key fields",batch_id)
             return
-
-        # Rows without a key cannot be stored, since ORDER BY needs
-        # flight_date, flight_iata and dep_scheduled.
-        good_df = batch_df.filter(
-            col("flight_date").isNotNull()
-            & col("flight_iata").isNotNull()
-            & col("dep_scheduled").isNotNull()
-        )
-        total = batch_df.count()
-        good = good_df.count()
-        if good < total:
-            logger.warning(
-                "Batch %s: dropping %s rows without flight_date, "
-                "flight_iata or dep_scheduled",
-                batch_id,
-                total - good,
-            )
-
-        # Dedupe inside this batch. Duplicates across batches (replays,
-        # restarts) are collapsed by ReplacingMergeTree.
-        deduped_df = good_df.dropDuplicates(
-            ["flight_date", "flight_iata", "dep_scheduled"]
-        )
-
-        # ClickHouse is the source of truth: if this fails, the batch fails
-        # and Spark retries it.
         deduped_df.writeTo(TARGET_TABLE).append()
 
-        # Redis only feeds the live dashboard, so a Redis outage is logged
-        # but does not fail the batch (which would re-send it to ClickHouse).
         try:
             write_to_redis(deduped_df, batch_id)
         except Exception:
@@ -295,12 +306,12 @@ def write_batch(batch_df: DataFrame, batch_id: int) -> None:
         logger.info(
             "Batch %s: wrote %s rows to %s",
             batch_id,
-            deduped_df.count(),
+            deduped_count,
             TARGET_TABLE,
         )
 
     finally:
-        batch_df.unpersist()
+        deduped_df.unpersist()
 
 
 # MAIN

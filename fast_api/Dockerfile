@@ -4,7 +4,7 @@ WORKDIR /app
 
 RUN pip install --no-cache-dir fastapi "uvicorn[standard]" redis pydantic
 
-COPY weather_fast_api.py .
+COPY *.py .
 
 EXPOSE 8000
 
